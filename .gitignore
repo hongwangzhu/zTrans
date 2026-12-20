@@ -1,0 +1,14 @@
+# Personal settings (contains DPAPI-encrypted API key) & personal wordbook
+config.ini
+wordbook.csv
+
+# Compiled binaries & runtime/test artifacts
+*.exe
+*.pdb
+*.log
+*.bak
+selftest.log
+preview/
+bin/
+obj/
+.vs/
