@@ -1,5 +1,7 @@
 # zTrans 划词翻译
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 选中网页或 PDF 里的文字，**快速按两下 Ctrl**，鼠标旁边就会弹出译文。没选中任何文字时按两下 Ctrl，会弹出输入框让你直接输入要翻译的单词或句子。取不到文字的地方（扫描版 PDF、图片、禁止复制的页面），按 **Alt+Q** 框选截图翻译。只想把 PDF 里带硬换行的文字干净地复制到剪贴板，选中后按 **Alt+C**。
 
 ## 第一次使用
