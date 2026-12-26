@@ -27,6 +27,9 @@ namespace zTrans
 
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x0002;
+        // Unique tag stamped on zTrans's own SendInput events so KeyboardHook ignores them
+        // without blocking injected input from remote desktop tools (e.g. UU Remote / RDP).
+        public static readonly IntPtr SelfInputExtraInfo = new IntPtr(0x7A545241); // 'zTRA'
 
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -217,6 +220,24 @@ namespace zTrans
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        public static uint MillisecondsSinceLastInput()
+        {
+            LASTINPUTINFO info = new LASTINPUTINFO();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (!GetLastInputInfo(ref info)) return uint.MaxValue;
+            return unchecked((uint)Environment.TickCount - info.dwTime);
+        }
+
         // After Alt+key or Win+key hotkeys, the target app may see a lone Alt (or Win) press and
         // release and open its menu bar (or the Start menu). Injecting an unassigned key while the
         // modifier is still down "masks" it, the same trick AutoHotkey uses (vk 0xE8).
@@ -226,9 +247,11 @@ namespace zTrans
             INPUT[] inputs = new INPUT[2];
             inputs[0].type = INPUT_KEYBOARD;
             inputs[0].U.ki.wVk = 0xE8;
+            inputs[0].U.ki.dwExtraInfo = SelfInputExtraInfo;
             inputs[1].type = INPUT_KEYBOARD;
             inputs[1].U.ki.wVk = 0xE8;
             inputs[1].U.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs[1].U.ki.dwExtraInfo = SelfInputExtraInfo;
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 

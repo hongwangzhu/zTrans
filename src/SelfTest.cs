@@ -354,6 +354,9 @@ namespace zTrans
             Check(Feed(triple, "d162@0 u162@50 d162@150 u162@200"), "tap: triple part 1");
             Check(!Feed(triple, "d162@300 u162@350"), "tap: third tap does not re-trigger");
             Check(Feed(new DoubleTapDetector(300), "d162@4294967200 u162@4294967250 d162@50 u162@100"), "tap: tick wrap-around");
+            Check(Feed(new DoubleTapDetector(300), "d162@0 d162@2000 u162@2050 d162@2150 u162@2200"), "tap: recovers after missed key-up");
+            Check(Feed(new DoubleTapDetector(300), "d162@0 d67@20 u67@40 d162@2000 u162@2050 d162@2150 u162@2200"), "tap: recovers after Ctrl+C with missed key-up");
+            Check(Native.SelfInputExtraInfo != IntPtr.Zero, "tap: SelfInputExtraInfo tag non-zero");
         }
 
         private static void TestWordBook()

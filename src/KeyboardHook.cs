@@ -13,6 +13,7 @@ namespace zTrans
         private bool ctrlHeld;
         private bool pressClean;
         private uint pressDownTime;
+        private uint lastCtrlDownEventTime;
         private bool hasFirstTap;
         private uint firstTapDownTime;
 
@@ -30,10 +31,20 @@ namespace zTrans
         {
             if (IsCtrl(vk))
             {
-                if (ctrlHeld) return; // auto-repeat while held
+                if (ctrlHeld)
+                {
+                    // Auto-repeat while held arrives within <= 1000 ms. A longer gap means the
+                    // previous key-up was missed (e.g. UAC, lock screen, or remote reconnect).
+                    if (unchecked(time - lastCtrlDownEventTime) <= 1000)
+                    {
+                        lastCtrlDownEventTime = time;
+                        return;
+                    }
+                }
                 ctrlHeld = true;
                 pressClean = true;
                 pressDownTime = time;
+                lastCtrlDownEventTime = time;
                 return;
             }
             // Any other key (Ctrl+C, typing, ...) cancels the gesture.
@@ -81,11 +92,16 @@ namespace zTrans
         private readonly DoubleTapDetector detector;
         private readonly Native.LowLevelKeyboardProc proc; // keep a reference: the GC must not collect it
         private IntPtr hook = IntPtr.Zero;
+        private int installedTick;
+        private int lastKeyEventTick;
 
         public KeyboardHook(uint intervalMs)
         {
             detector = new DoubleTapDetector(intervalMs);
             proc = HookCallback;
+            int now = Environment.TickCount;
+            installedTick = now;
+            lastKeyEventTick = now;
         }
 
         public uint IntervalMs
@@ -94,9 +110,49 @@ namespace zTrans
             set { detector.IntervalMs = value; }
         }
 
+        public bool IsInstalled { get { return hook != IntPtr.Zero; } }
+
+        public uint MsSinceLastKeyEvent
+        {
+            get { return unchecked((uint)(Environment.TickCount - lastKeyEventTick)); }
+        }
+
+        public uint MsSinceInstalled
+        {
+            get { return unchecked((uint)(Environment.TickCount - installedTick)); }
+        }
+
+        public void Reset()
+        {
+            detector.Reset();
+        }
+
         public void Install()
         {
             if (hook != IntPtr.Zero) return;
+            InstallInternal("startup");
+        }
+
+        // Reinstalls WH_KEYBOARD_LL to recover from Windows silently dropping the hook
+        // (e.g. after sleep/resume, lock/unlock, display switch, or LowLevelHooksTimeout).
+        public bool Reinstall(string reason)
+        {
+            Dispose();
+            detector.Reset();
+            try
+            {
+                InstallInternal(reason);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("keyboard hook reinstall failed (" + reason + "): " + ex.Message);
+                return false;
+            }
+        }
+
+        private void InstallInternal(string reason)
+        {
             using (Process p = Process.GetCurrentProcess())
             using (ProcessModule m = p.MainModule)
             {
@@ -104,6 +160,10 @@ namespace zTrans
             }
             if (hook == IntPtr.Zero)
                 throw new InvalidOperationException("SetWindowsHookEx failed: " + Marshal.GetLastWin32Error());
+            int now = Environment.TickCount;
+            installedTick = now;
+            lastKeyEventTick = now;
+            Log.Write("keyboard hook installed (" + reason + ")");
         }
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -113,8 +173,10 @@ namespace zTrans
                 try
                 {
                     Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                    // Ignore synthetic input, including our own simulated Ctrl+C.
-                    if ((k.flags & Native.LLKHF_INJECTED) == 0)
+                    lastKeyEventTick = Environment.TickCount;
+                    // Ignore only our own simulated input (Ctrl+C / modifier mask) so remote
+                    // desktop tools (e.g. UU Remote / RDP) and key remappers still work.
+                    if (k.dwExtraInfo != Native.SelfInputExtraInfo)
                     {
                         int msg = wParam.ToInt32();
                         if (msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN)

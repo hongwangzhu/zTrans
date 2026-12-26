@@ -84,6 +84,7 @@ namespace zTrans
             input.type = Native.INPUT_KEYBOARD;
             input.U.ki.wVk = (ushort)vk;
             input.U.ki.dwFlags = up ? Native.KEYEVENTF_KEYUP : 0;
+            input.U.ki.dwExtraInfo = Native.SelfInputExtraInfo;
             return input;
         }
 

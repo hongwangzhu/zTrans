@@ -6,6 +6,7 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace zTrans
 {
@@ -63,6 +64,7 @@ namespace zTrans
         private readonly ToolStripMenuItem reviewItem;
         private readonly ToolStripMenuItem pauseItem;
         private readonly System.Windows.Forms.Timer dayTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer hookWatchdog = new System.Windows.Forms.Timer();
         private Icon normalIcon;
         private Icon pausedIcon;
         private PopupForm activePopup;
@@ -109,6 +111,8 @@ namespace zTrans
             tray.BalloonTipClicked += delegate { OpenReview(); };
             tray.Visible = true;
 
+            Log.Write("zTrans started (pid=" + Process.GetCurrentProcess().Id + ", paused=" + cfg.Paused + ", doubleTapMs=" + cfg.DoubleTapMs + ")");
+
             hook = new KeyboardHook((uint)cfg.DoubleTapMs);
             hook.DoubleCtrl += delegate { invoker.BeginInvoke(new Action(OnTrigger)); };
             hook.EscapePressed += delegate { invoker.BeginInvoke(new Action(OnEscape)); };
@@ -118,13 +122,18 @@ namespace zTrans
             }
             catch (Exception ex)
             {
+                Log.Write("keyboard hook startup failed: " + ex.Message);
                 MessageBox.Show("无法注册键盘监听：" + ex.Message, "zTrans", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
 
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
             PopupForm.Opened += delegate (PopupForm f) { activePopup = f; };
             Ui.OpenSettingsRequested += delegate { invoker.BeginInvoke(new Action(OpenSettings)); };
-            snipHotKey.Pressed += delegate { StartSnipAfter(0); };
-            cleanCopyHotKey.Pressed += delegate { OnCleanCopy(); };
+            snipHotKey.Pressed += delegate { EnsureHookAliveAfterHotKey(); StartSnipAfter(0); };
+            cleanCopyHotKey.Pressed += delegate { EnsureHookAliveAfterHotKey(); OnCleanCopy(); };
             string hotKeyWarning = ApplyPausedState(cfg.Paused);
 
             try { cfg.ApplyAutoStart(Application.ExecutablePath); }
@@ -140,6 +149,10 @@ namespace zTrans
                 }
             };
             dayTimer.Start();
+
+            hookWatchdog.Interval = 60 * 1000;
+            hookWatchdog.Tick += delegate { CheckHookHealth(); };
+            hookWatchdog.Start();
 
             System.Windows.Forms.Timer startup = new System.Windows.Forms.Timer();
             startup.Interval = 3000;
@@ -165,11 +178,20 @@ namespace zTrans
 
         private async void OnTrigger()
         {
-            if (cfg.Paused || capturing || SnipSession.Active) return;
+            if (cfg.Paused || capturing || SnipSession.Active)
+            {
+                Log.Write("double-ctrl skipped (paused=" + cfg.Paused + ", busy=" + capturing + ", snip=" + SnipSession.Active + ")");
+                return;
+            }
             IntPtr fg = Native.GetForegroundWindow();
             // Do not simulate Ctrl+C on our own input box if the user double-taps Ctrl inside it.
             if (activeInput != null && !activeInput.IsDisposed && fg == activeInput.Handle) return;
-            if (cfg.IsBlacklisted(ProcessNameOf(fg))) return;
+            string procName = ProcessNameOf(fg);
+            if (cfg.IsBlacklisted(procName))
+            {
+                Log.Write("double-ctrl skipped (blacklisted: " + procName + ")");
+                return;
+            }
             string title = Native.GetWindowTitle(fg);
             Point anchor = Cursor.Position;
 
@@ -186,6 +208,7 @@ namespace zTrans
             }
 
             string cleaned = raw == null ? "" : TextUtil.CleanSelection(raw);
+            Log.Write("double-ctrl captured " + cleaned.Length + " chars (proc=" + procName + ")");
             if (cleaned.Length == 0)
             {
                 if (activePopup != null && !activePopup.IsDisposed && !activePopup.Pinned) activePopup.Close();
@@ -198,6 +221,63 @@ namespace zTrans
             PopupRequest req = PopupRequest.ForText(cleaned, cfg, anchor, title);
             if (activePopup != null && !activePopup.IsDisposed && !activePopup.Pinned) activePopup.Close();
             activePopup = PopupForm.ShowTranslation(req, cfg, cache, wordBook);
+        }
+
+        private void ScheduleHookReinstall(string reason)
+        {
+            if (invoker.IsDisposed || !invoker.IsHandleCreated) return;
+            try
+            {
+                invoker.BeginInvoke(new Action(delegate
+                {
+                    if (!invoker.IsDisposed) hook.Reinstall(reason);
+                }));
+            }
+            catch (Exception) { }
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume) ScheduleHookReinstall("power-resume");
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock ||
+                e.Reason == SessionSwitchReason.ConsoleConnect ||
+                e.Reason == SessionSwitchReason.RemoteConnect)
+            {
+                ScheduleHookReinstall("session-" + e.Reason);
+            }
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            ScheduleHookReinstall("display-change");
+        }
+
+        // If a WM_HOTKEY just fired (which requires pressing keys) while WH_KEYBOARD_LL saw
+        // no key event recently, Windows has silently removed the hook; reinstall immediately.
+        private void EnsureHookAliveAfterHotKey()
+        {
+            if (!hook.IsInstalled || hook.MsSinceLastKeyEvent > 5000)
+                hook.Reinstall("hotkey-detected-silent-unhook");
+        }
+
+        private void CheckHookHealth()
+        {
+            if (!hook.IsInstalled)
+            {
+                hook.Reinstall("watchdog-missing");
+                return;
+            }
+            if (cfg.Paused) return;
+            if (Native.MillisecondsSinceLastInput() < 30000 &&
+                hook.MsSinceLastKeyEvent > 180000 &&
+                hook.MsSinceInstalled > 180000)
+            {
+                hook.Reinstall("watchdog-stale");
+            }
         }
 
         private void OpenManualInput(Point anchor, bool centerOnScreen, string windowTitle)
@@ -416,6 +496,7 @@ namespace zTrans
                 cfg.Paused = paused;
                 SaveConfigQuietly();
             }
+            if (!paused) hook.Reinstall("unpause");
             string warning = ApplyPausedState(paused);
             if (warning != null) WarnHotKeysTaken(warning);
         }
@@ -484,6 +565,7 @@ namespace zTrans
             settingsForm.FormClosed += delegate
             {
                 hook.IntervalMs = (uint)cfg.DoubleTapMs;
+                hook.Reinstall("settings-closed");
                 settingsForm = null;
                 string warning = RegisterHotKeys();
                 if (warning != null) WarnHotKeysTaken(warning);
@@ -531,10 +613,16 @@ namespace zTrans
         private void Exit()
         {
             SnipSession.CancelCurrent();
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            hookWatchdog.Stop();
+            hookWatchdog.Dispose();
             hook.Dispose();
             snipHotKey.Dispose();
             cleanCopyHotKey.Dispose();
             dayTimer.Stop();
+            dayTimer.Dispose();
             tray.Visible = false;
             tray.Dispose();
             ExitThread();
